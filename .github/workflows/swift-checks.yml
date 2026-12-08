@@ -34,5 +34,19 @@ jobs:
         run: |
           python3 Tools/generate_project.py
           git diff --exit-code TDSCarKit.xcodeproj
-      - name: Build unsigned iOS app
-        run: xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO build
+      - name: Build and package unsigned iOS IPA
+        run: |
+          TDS_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC python3 Tools/generate_project.py
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit -sdk iphoneos -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO -derivedDataPath build/ipa build
+          rm -rf build/ipa/Payload build/ipa/CarWithin-450clc-unsigned.ipa
+          mkdir -p build/ipa/Payload
+          cp -R build/ipa/Build/Products/Release-iphoneos/TDSCarKit.app build/ipa/Payload/
+          (cd build/ipa && zip -r -y CarWithin-450clc-unsigned.ipa Payload)
+          ls -lh build/ipa/CarWithin-450clc-unsigned.ipa
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-450clc-unsigned-ipa
+          path: build/ipa/CarWithin-450clc-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
