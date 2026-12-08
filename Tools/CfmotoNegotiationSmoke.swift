@@ -81,8 +81,15 @@ func cfmotoNegotiationSmoke() throws {
     precondition(!PxcConnection.Variant.standard.sendsControlHeartbeat && !PxcConnection.Variant.ns150la.sendsControlHeartbeat && !PxcConnection.Variant.ns150gx25.sendsControlHeartbeat)
     let mtxHD = try PxcConnection.captureConfiguration(body(720, 1280), variant: .cfmoto800MTX)
     precondition(mtxHD.size == .init(width: 720, height: 1280, fps: 30))
+    let clcSquare = try PxcConnection.captureConfiguration(body(480, 480, 0, 2) + Data(repeating: 0, count: 17) + Data([1]), variant: .cfmoto450CLC)
+    precondition(clcSquare.size == .init(width: 480, height: 480, fps: 30) && clcSquare.encoder == 2 && clcSquare.extensionFlag == 1)
+    let clcOddCap = try PxcConnection.captureConfiguration(body(1918, 1081, 30, 0), variant: .cfmoto450CLC)
+    precondition(clcOddCap.size == .init(width: 1918, height: 1080, fps: 30) && clcOddCap.encoder == 2)
+    precondition(!PxcConnection.Variant.cfmoto450CLC.skipsEasyConnDiscovery && !PxcConnection.Variant.cfmoto450CLC.sendsControlHeartbeat)
     for (rejectedBody, variant) in [(body(720, 1280), PxcConnection.Variant.standard),
-                                    (body(1200, 1920), PxcConnection.Variant.cfmoto800MTX)] {
+                                    (body(1200, 1920), PxcConnection.Variant.cfmoto800MTX),
+                                    (body(1920, 1082), PxcConnection.Variant.cfmoto450CLC),
+                                    (body(238, 480), PxcConnection.Variant.cfmoto450CLC)] {
         do { _ = try PxcConnection.captureConfiguration(rejectedBody, variant: variant); fatalError("Accepted out-of-bounds PXC media size") }
         catch TailingError.protocolFailure { }
     }
@@ -159,6 +166,7 @@ private final class NS150GXBox<Value>: @unchecked Sendable {
     init(_ value: Value) { self.value = value }
     func set(_ value: Value) { lock.lock(); self.value = value; lock.unlock() }
     func get() -> Value { lock.lock(); defer { lock.unlock() }; return value }
+    func update(_ body: (inout Value) -> Void) { lock.lock(); body(&value); lock.unlock() }
 }
 
 private func ns150gxExpect(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
@@ -446,4 +454,233 @@ func cfmoto800MTXSession(identity: TailingIdentity) throws {
     }
     try ns150gxExpect(detectedClose, "800MT-X clean FIN on active video triggers disconnect")
     print("PASS: 春风 800MT-X 握手、双通道主动心跳、0x104a0/ACK 静默处理、460×750→448×736 协商、H.264 拉帧与断连感知")
+}
+
+func cfmoto450CLCSession(identity: TailingIdentity) throws {
+    let address = "127.0.0.1"
+    func connect(_ port: UInt16) throws -> TailingSocket {
+        let socket = try TailingSocket.create()
+        try socket.connect(localIP: address, remoteIP: address, port: port)
+        return socket
+    }
+    func media(_ socket: TailingSocket, _ command: UInt16, token: UInt32 = 1, _ payload: Data = Data()) throws -> TailingProtocol.Auxiliary {
+        try socket.write(TailingProtocol.auxiliary(command, token: token, payload: payload))
+        return try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: 2) }
+    }
+    func captureBody(_ width: UInt16, _ height: UInt16, _ fps: UInt32, _ encoder: UInt32 = 2) -> Data {
+        var data = Data()
+        data.appendLE(width); data.appendLE(height); data.appendLE(fps); data.appendLE(encoder)
+        data.append(Data(repeating: 0, count: 17) + Data([0]))
+        return data
+    }
+
+    // Part 1: Standard (non-CRCP) observe-only session:
+    // - No proactive heartbeats, no 0x10351 ACK on observe-only 0x10350, no speculative ACK on unknown even command.
+    // - Active 10921 media FIN triggers disconnect.
+    do {
+        let probe = try TailingSocket.listening(localIP: address, port: 10930)
+        defer { probe.close() }
+        let logs = NS150GXBox<[String]>([])
+        let buttons = NS150GXBox<[(Int, Int)]>([])
+        let phone = TailingPhoneInfo(package: "com.cfmoto.cfmotointernational", versionCode: 18, model: "iPhone",
+                                     systemVersion: "18.0", width: 480, height: 480, rotation: 0)
+        let connection = PxcConnection(localIP: address, targetIP: address, phone: phone, dashboard: "春风 450CL-C",
+                                       identityProvider: { identity }, discoversEasyConn: false, variant: .cfmoto450CLC,
+                                       acknowledgesButtonEvents: false, heartbeatInterval: 0.2,
+                                       onInput: { event in
+                                           if case let .button(code, type) = event { buttons.update { $0.append((code, type)) } }
+                                       },
+                                       log: { msg in logs.update { $0.append(msg) } })
+        defer { connection.close() }
+        let started = DispatchSemaphore(value: 0)
+        let startError = NS150GXBox<Error?>(nil)
+        DispatchQueue.global().async {
+            defer { started.signal() }
+            do { try connection.start() } catch { startError.set(error) }
+        }
+        let probeSocket = try acceptNS150GXProbe(probe, address: address)
+        defer { probeSocket.close() }
+        let probeReq = try TailingProtocol.readControl { try probeSocket.readExactly($0, timeout: 2) }
+        try ns150gxExpect(probeReq.command == 0x70000010, "450CL-C std 10930 probe")
+        try probeSocket.write(TailingProtocol.control(0x70000011, payload: TailingProtocol.json(["status": true])))
+
+        let main = try connect(10922)
+        defer { main.close() }
+        try main.write(TailingProtocol.control(0x10000))
+        try ns150gxExpect(try TailingProtocol.readControl { try main.readExactly($0, timeout: 2) }.command == 0x10001, "std CAR_CTRL ack")
+        try main.write(TailingProtocol.control(0x10010, payload: TailingProtocol.json([
+            "HUName": "CFMOTO-450CLC", "HUID": "CF450CLC-STANDARD-001"
+        ])))
+        let infoAck = try TailingProtocol.readControl { try main.readExactly($0, timeout: 2) }
+        let infoJSON = try TailingProtocol.object(infoAck.payload)
+        try ns150gxExpect(infoAck.command == 0x10011 && infoJSON["supportSyncCorrectTime"] == nil, "non-CRCP omits CRCP-only flag")
+
+        // Observe-only 0x10350 and unknown even 0x10990 must NOT produce replies; next heartbeat reply must come directly.
+        try main.write(TailingProtocol.control(0x10350, identifier: 55, payload: Data("{\"code\":4357,\"type\":2}".utf8)))
+        try main.write(TailingProtocol.control(0x10990, payload: Data([1, 2, 3])))
+        try main.write(TailingProtocol.control(0x70000000))
+        let hbAck = try TailingProtocol.readControl { try main.readExactly($0, timeout: 2) }
+        try ns150gxExpect(hbAck.command == 0x70000001, "observe-only 0x10350 and unknown 0x10990 send no unsolicited ACK")
+
+        let aux = try connect(10921)
+        defer { aux.close() }
+        try aux.write(TailingProtocol.auxiliary(32, token: 9, payload: Data([1, 0, 100, 0, 100, 0, 0, 0])))
+        try ns150gxExpect(try media(aux, 16, token: 11, captureBody(480, 480, 0)).command == 17, "std 480x480 ack")
+        try ns150gxExpect(try media(aux, 112, token: 12).command == 113, "std dataStart ack")
+        let video = try connect(10920)
+        defer { video.close() }
+        try ns150gxExpect(started.wait(timeout: .now() + 4) == .success, "std handshake completed")
+        if let err = startError.get() { throw err }
+
+        // Confirm non-CRCP sends NO proactive heartbeat over 0.45s (> 2x heartbeatInterval).
+        var sawUnexpectedHeartbeat = false
+        do {
+            _ = try TailingProtocol.readControl { try main.readExactly($0, timeout: 0.45) }
+            sawUnexpectedHeartbeat = true
+        } catch TailingError.timeout { }
+        try ns150gxExpect(!sawUnexpectedHeartbeat, "non-CRCP 450CL-C must not send proactive heartbeats")
+        try ns150gxExpect(buttons.get().isEmpty, "observe-only 450CL-C must not dispatch onInput")
+        let stdLogs = logs.get()
+        try ns150gxExpect(!stdLogs.contains(where: { $0.contains("CF450CLC-STANDARD-001") }), "450CL-C redacts full HUID in logs")
+
+        // Active 10921 media FIN must trigger disconnect.
+        aux.close()
+        var detectedMediaClose = false
+        for _ in 0..<20 {
+            do { try connection.checkHealth() } catch { detectedMediaClose = true; break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        try ns150gxExpect(detectedMediaClose, "450CL-C active 10921 media FIN triggers disconnect")
+    }
+
+    // Part 2: CRCP + enabled whitelisted buttons + role replacement + FPS-only update + size-change controlled reconnect.
+    do {
+        let probe = try TailingSocket.listening(localIP: address, port: 10930)
+        defer { probe.close() }
+        let negotiatedEvents = NS150GXBox<[(PxcConnection.MediaSize, Int)]>([])
+        let buttonEvents = NS150GXBox<[(Int, Int)]>([])
+        let phone = TailingPhoneInfo(package: "com.cfmoto.cfmotointernational", versionCode: 18, model: "iPhone",
+                                     systemVersion: "18.0", width: 480, height: 480, rotation: 0)
+        let connection = PxcConnection(localIP: address, targetIP: address, phone: phone, dashboard: "春风 450CL-C",
+                                       identityProvider: { identity }, discoversEasyConn: false, variant: .cfmoto450CLC,
+                                       acknowledgesButtonEvents: true, heartbeatInterval: 0.2,
+                                       onNegotiatedSize: { size, generation in
+                                           negotiatedEvents.update { $0.append((size, generation)) }
+                                       },
+                                       onInput: { event in
+                                           if case let .button(code, type) = event {
+                                               buttonEvents.update { $0.append((code, type)) }
+                                           }
+                                       },
+                                       log: { _ in })
+        defer { connection.close() }
+        let started = DispatchSemaphore(value: 0)
+        let startError = NS150GXBox<Error?>(nil)
+        DispatchQueue.global().async {
+            defer { started.signal() }
+            do { try connection.start() } catch { startError.set(error) }
+        }
+        var sawMainHeartbeat = false
+        var sawSecondaryHeartbeat = false
+        func readNonHeartbeat(_ socket: TailingSocket, isMain: Bool) throws -> TailingProtocol.Control {
+            while true {
+                let frame = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 2) }
+                if frame.command == 0x70000000 {
+                    if isMain { sawMainHeartbeat = true } else { sawSecondaryHeartbeat = true }
+                    continue
+                }
+                return frame
+            }
+        }
+        func control(_ socket: TailingSocket, isMain: Bool, _ command: UInt32, identifier: UInt32 = 0, _ payload: Data = Data()) throws -> TailingProtocol.Control {
+            try socket.write(TailingProtocol.control(command, identifier: identifier, payload: payload))
+            return try readNonHeartbeat(socket, isMain: isMain)
+        }
+
+        let probeSocket = try acceptNS150GXProbe(probe, address: address)
+        defer { probeSocket.close() }
+        _ = try TailingProtocol.readControl { try probeSocket.readExactly($0, timeout: 2) }
+        try probeSocket.write(TailingProtocol.control(0x70000011, payload: TailingProtocol.json(["status": true])))
+
+        let oldMain = try connect(10922)
+        defer { oldMain.close() }
+        try ns150gxExpect(try control(oldMain, isMain: true, 0x10000).command == 0x10001, "CRCP old CAR_CTRL")
+        let main = try connect(10922)
+        defer { main.close() }
+        try ns150gxExpect(try control(main, isMain: true, 0x10000).command == 0x10001, "CRCP replacement CAR_CTRL")
+        // Closing superseded CAR_CTRL socket must NOT tear down the session.
+        oldMain.close()
+        Thread.sleep(forTimeInterval: 0.05)
+        try connection.checkHealth()
+
+        let infoAck = try control(main, isMain: true, 0x10010, try TailingProtocol.json([
+            "HUName": "CFMOTO-450CLC", "HUID": "CRCP-450CLC-SIM", "channel": "66660732", "flavor": 65536
+        ]))
+        let infoJSON = try TailingProtocol.object(infoAck.payload)
+        try ns150gxExpect(infoAck.command == 0x10011 && (infoJSON["supportSyncCorrectTime"] as? Bool) == false, "CRCP clientInfo")
+
+        let secondary = try connect(10922)
+        defer { secondary.close() }
+        try ns150gxExpect(try control(secondary, isMain: false, 0x20000).command == 0x20001, "CRCP CAR_DATA")
+        _ = try control(secondary, isMain: false, 0x103e0, try TailingProtocol.json(["sn": "TEST450CLC"]))
+        try ns150gxExpect(try readNonHeartbeat(secondary, isMain: false).command == 0x201c0, "CRCP SN result")
+        try secondary.write(TailingProtocol.control(0x201c1))
+
+        // Factory BACK (0x2012) must receive NO 0x10351 ACK and NO onInput even when acknowledgesButtonEvents == true.
+        try main.write(TailingProtocol.control(0x10350, identifier: 76, payload: Data("{\"code\":8210,\"type\":2}".utf8)))
+        // Whitelisted dpadUp (0x1105) receives 0x10351 echoing identifier 77.
+        let btnAck = try control(main, isMain: true, 0x10350, identifier: 77, Data("{\"code\":4357,\"type\":2}".utf8))
+        try ns150gxExpect(btnAck.command == 0x10351 && btnAck.identifier == 77, "whitelisted 0x10350 echoes id=77; 0x2012 gets no ACK")
+
+        let aux = try connect(10921)
+        defer { aux.close() }
+        try ns150gxExpect(try media(aux, 16, token: 11, captureBody(480, 480, 0)).command == 17, "CRCP initial 480x480")
+        try ns150gxExpect(try media(aux, 112, token: 12).command == 113, "CRCP dataStart")
+        let video = try connect(10920)
+        defer { video.close() }
+        try ns150gxExpect(started.wait(timeout: .now() + 4) == .success, "CRCP handshake completed")
+        if let err = startError.get() { throw err }
+
+        // FPS-only update (480x480@30 -> 480x480@25) keeps session alive and preserves pending pull.
+        let sample = Data([0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0, 0, 0, 1, 0x65, 0x88])
+        try video.write(TailingProtocol.auxiliary(114, token: 201))
+        let fpsAck = try media(aux, 16, token: 13, captureBody(480, 480, 25))
+        try ns150gxExpect(fpsAck.command == 17 && connection.mediaSize == .init(width: 480, height: 480, fps: 25) && connection.currentMediaGeneration == 1,
+                          "450CL-C FPS-only mid-session update")
+        let grant = try connection.waitForH264Grant()
+        try ns150gxExpect(grant == .init(size: .init(width: 480, height: 480, fps: 25), generation: 1), "FPS-only preserves pending 114 pull")
+        try connection.sendH264(sample, keyframe: true)
+        let hdr = try video.readExactly(4, timeout: 2)
+        try ns150gxExpect(Int(hdr.uint32LE(0)) == sample.count && (try video.readExactly(sample.count, timeout: 2)) == sample, "post-FPS frame sent")
+
+        if !sawMainHeartbeat {
+            let hb = try TailingProtocol.readControl { try main.readExactly($0, timeout: 2) }
+            try ns150gxExpect(hb.command == 0x70000000, "CRCP CAR_CTRL heartbeat")
+            sawMainHeartbeat = true
+        }
+        if !sawSecondaryHeartbeat {
+            let hb = try TailingProtocol.readControl { try secondary.readExactly($0, timeout: 2) }
+            try ns150gxExpect(hb.command == 0x70000000, "CRCP CAR_DATA heartbeat")
+            sawSecondaryHeartbeat = true
+        }
+        try ns150gxExpect(sawMainHeartbeat && sawSecondaryHeartbeat, "CRCP dual-channel heartbeats active")
+
+        // Mid-session dimension change (480x480 -> 640x480) reports new size then fails for controlled reconnect.
+        try aux.write(TailingProtocol.auxiliary(16, token: 14, payload: captureBody(640, 480, 30)))
+        var reconnected = false
+        for _ in 0..<20 {
+            do { try connection.checkHealth() } catch { reconnected = true; break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        try ns150gxExpect(reconnected, "450CL-C mid-session dimension change triggers controlled reconnect")
+        Thread.sleep(forTimeInterval: 0.05)
+        let events = negotiatedEvents.get()
+        try ns150gxExpect(events.contains(where: { $0.0 == .init(width: 480, height: 480, fps: 30) })
+                          && events.contains(where: { $0.0 == .init(width: 480, height: 480, fps: 25) })
+                          && events.contains(where: { $0.0 == .init(width: 640, height: 480, fps: 30) }),
+                          "450CL-C negotiatedEvents recorded initial, FPS-only, and resize sizes")
+        let recordedButtons = buttonEvents.get()
+        try ns150gxExpect(recordedButtons.count == 1 && recordedButtons[0] == (0x1105, 2), "only whitelisted 0x1105 dispatched, 0x2012 rejected")
+    }
+    print("PASS: 春风 450CL-C 非 CRCP 静默只观测、媒体 FIN 感知、CRCP 双通道心跳与角色替换、白名单 0x10350/保护 0x2012、FPS 更新与尺寸变更受控重连")
 }

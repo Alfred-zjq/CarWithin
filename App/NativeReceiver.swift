@@ -53,6 +53,11 @@ final class NativeReceiver {
     private var displaySize: (width: Int, height: Int)?
     private var nightMode: Bool?
     private var generation = UUID()
+    private let runIDLock = NSLock()
+    private var activeRunID = UUID()
+    func isCurrentRun(_ id: UUID) -> Bool {
+        runIDLock.withLock { activeRunID == id }
+    }
     private var usesKoveVideoLifecycle = false
     private var airPlayIdentity: AirPlayCredentials?
     private let videoOutput = VideoOutputServer()
@@ -79,6 +84,11 @@ final class NativeReceiver {
     private var instrumentVideoStale = false
     var onNinebotState: ((String) -> Void)?
     var onMotorcycleState: ((String) -> Void)?
+    var onCfmoto450CLCAttemptStarted: ((UUID, UUID) -> Void)?
+    var onCfmoto450CLCNegotiatedSize: ((PxcConnection.MediaSize, Int, UUID, UUID) -> Void)?
+    private var cfmoto450CLCHandlebarFilter = Cfmoto450CLCPolicy.HandlebarFilter()
+    private var cfmoto450CLCActiveAttempt: UUID?
+    private var cfmoto450CLCMaxMediaGen: Int = -1
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
     private let kove24 = KoveOutput()
     private let kove800XEY = Kove800XEYOutput()
@@ -142,6 +152,11 @@ final class NativeReceiver {
             guard let self, self.generation == run else { return }
             let probe = UUID(), reconnectAt = ProcessInfo.processInfo.systemUptime
             self.instrumentReconnectProbe = probe
+            if instrument == .cfmoto && self.cfmoto450CLCActiveAttempt != nil {
+                // Immediately require a fresh IDR keyframe during the 0-3s reconnect window so
+                // trailing P-frames cannot falsely clear the reconnect watchdog.
+                self.instrumentVideoStale = true
+            }
             if instrument != .ninebot {
                 self.requestKeyFrameOnQueue(reason: "\(instrument.name)回连")
             }
@@ -277,15 +292,72 @@ final class NativeReceiver {
                                 self.fail("春风 800MT-X 仪表持续连接失败超过 3 分钟，已停止 CarPlay")
                             }
                         }
+                    } else if profile == .cfmoto450CLC {
+                        onGiveUp = { [weak self] in
+                            self?.queue.async { [weak self] in
+                                guard let self, self.generation == generation else { return }
+                                self.fail("春风 450CL-C 仪表持续连接失败超过 3 分钟，已停止 CarPlay")
+                            }
+                        }
                     } else {
                         onGiveUp = nil
                     }
-                    let onReconnected: ((String) -> Void)? = profile == .cfmoto800MTX
-                        ? { [weak self] address in self?.watchVideoAfterReconnect(.cfmoto, address: address, run: generation) }
+                    let onReconnected: ((String) -> Void)?
+                    if profile == .cfmoto800MTX {
+                        onReconnected = { [weak self] address in self?.watchVideoAfterReconnect(.cfmoto, address: address, run: generation) }
+                    } else if profile == .cfmoto450CLC {
+                        onReconnected = { [weak self] address in
+                            self?.queue.async { [weak self] in
+                                guard let self, self.generation == generation else { return }
+                                self.cfmoto450CLCHandlebarFilter.reset()
+                            }
+                            self?.watchVideoAfterReconnect(.cfmoto, address: address, run: generation)
+                        }
+                    } else {
+                        onReconnected = nil
+                    }
+                    let onAttemptStarted: ((UUID) -> Void)? = profile == .cfmoto450CLC
+                        ? { [weak self] attemptID in
+                            self?.queue.async { [weak self] in
+                                guard let self, self.generation == generation else { return }
+                                self.cfmoto450CLCActiveAttempt = attemptID
+                                self.cfmoto450CLCMaxMediaGen = -1
+                                self.cfmoto450CLCHandlebarFilter.reset()
+                                DispatchQueue.main.async { [weak self] in
+                                    self?.onCfmoto450CLCAttemptStarted?(generation, attemptID)
+                                }
+                            }
+                        }
                         : nil
+                    let onNegotiatedSize: ((PxcConnection.MediaSize, Int, UUID) -> Void)? = profile == .cfmoto450CLC
+                        ? { [weak self] size, mediaGeneration, attemptID in
+                            self?.queue.async { [weak self] in
+                                guard let self, self.generation == generation,
+                                      self.cfmoto450CLCActiveAttempt == attemptID,
+                                      mediaGeneration >= self.cfmoto450CLCMaxMediaGen else { return }
+                                self.cfmoto450CLCMaxMediaGen = mediaGeneration
+                                DispatchQueue.main.async { [weak self] in
+                                    self?.onCfmoto450CLCNegotiatedSize?(size, mediaGeneration, generation, attemptID)
+                                }
+                            }
+                        }
+                        : nil
+                    let onInput: ((ZeehoInputEvent, UUID) -> Void)? = profile == .cfmoto450CLC
+                        ? { [weak self] event, attemptID in
+                            self?.handleCfmoto450CLCInput(event, enabled: configuration.cfmoto450CLCHandlebarInput, generation: generation, attemptID: attemptID)
+                        }
+                        : nil
+                    if profile == .cfmoto450CLC {
+                        self.cfmoto450CLCHandlebarFilter.reset()
+                        self.cfmoto450CLCActiveAttempt = nil
+                        self.cfmoto450CLCMaxMediaGen = -1
+                    }
                     self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
                         profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe,
-                        onGiveUp: onGiveUp, onReconnected: onReconnected)
+                        onGiveUp: onGiveUp, onReconnected: onReconnected,
+                        onAttemptStarted: onAttemptStarted,
+                        onNegotiatedSize: onNegotiatedSize, onInput: onInput,
+                        acknowledgesButtonEvents: profile == .cfmoto450CLC && configuration.cfmoto450CLCHandlebarInput)
                 } else if profile.transport == .kove450RRH264 {
                     // Connect this push sender only when an authenticated video source exists.
                     let token = self.koveVideoSource.currentRevision
@@ -541,6 +613,25 @@ final class NativeReceiver {
         }
     }
 
+    private func handleCfmoto450CLCInput(_ event: ZeehoInputEvent, enabled: Bool, generation: UUID, attemptID: UUID) {
+        queue.async { [weak self] in
+            guard let self, self.generation == generation,
+                  self.cfmoto450CLCActiveAttempt == attemptID,
+                  self.activeMedia != nil,
+                  case let .button(code, type) = event else { return }
+            guard let action = self.cfmoto450CLCHandlebarFilter.process(code: code, type: type, enabled: enabled) else { return }
+            let control: CarPlayControl
+            switch action {
+            case .knobPrevious: control = .knobPrevious
+            case .knobNext: control = .knobNext
+            case .select: control = .select
+            case .siri: control = .siri
+            }
+            self.log("春风 450CL-C 车把按键 → " + control.title)
+            self.pressOnQueue(control)
+        }
+    }
+
     func press(_ control: CarPlayControl) {
         queue.async { [weak self] in self?.pressOnQueue(control) }
     }
@@ -638,8 +729,14 @@ final class NativeReceiver {
     }
     private func stopOnQueue() {
         zeehoConfirmHeld = false
+        cfmoto450CLCHandlebarFilter.reset()
+        cfmoto450CLCActiveAttempt = nil
+        cfmoto450CLCMaxMediaGen = -1
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
-        generation = UUID(); listener?.cancel(); listener = nil
+        let nextRun = UUID()
+        generation = nextRun
+        runIDLock.withLock { activeRunID = nextRun }
+        listener?.cancel(); listener = nil
         receivedBrowserVideo = false
         lastInstrumentVideoAt = nil
         instrumentVideoStale = false
@@ -824,8 +921,14 @@ final class NativeReceiver {
                     }
                     if configuration.ninebotAddress != nil || configuration.cfmotoProfile != nil ||
                         configuration.motorcycleProfile == .cfmoto800MTX ||
+                        configuration.motorcycleProfile == .cfmoto450CLC ||
                         (configuration.zeehoAddress != nil && configuration.zeehoProfile == .zeeho62) {
-                        if self.lastInstrumentVideoAt != nil || keyframe {
+                        // After reconnect (instrumentVideoStale == true), require an actual keyframe
+                        // so trailing P-frames cannot falsely clear the reconnect watchdog.
+                        let satisfiesWatchdog = configuration.motorcycleProfile == .cfmoto450CLC
+                            ? (keyframe || (self.lastInstrumentVideoAt != nil && !self.instrumentVideoStale))
+                            : (self.lastInstrumentVideoAt != nil || keyframe)
+                        if satisfiesWatchdog {
                             if self.lastInstrumentVideoAt == nil || self.instrumentVideoStale {
                                 self.instrumentVideoStale = false
                                 DispatchQueue.main.async { [weak self] in self?.onFirstInstrumentVideo?() }

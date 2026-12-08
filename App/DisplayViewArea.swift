@@ -37,17 +37,42 @@ struct DisplayViewArea: Equatable {
     // Persisted output ID for the 800X Hard instrument, whose own bar covers the bottom 30 pixels.
     private static let kove800XHardOutputID = 46
     private static func key(_ output: Int) -> String { "carPlayViewArea.\(output)" }
+    private static func referenceKey(_ output: Int) -> String { "carPlayViewAreaRef.\(output)" }
 
     static func load(output: Int, defaults: UserDefaults = .standard) -> DisplayViewArea {
         guard let values = defaults.array(forKey: key(output)) as? [Int], values.count == 4 else { return output == kove800XHardOutputID ? DisplayViewArea(bottom: 30) : .full }
         return DisplayViewArea(left: values[0], right: values[1], top: values[2], bottom: values[3])
     }
 
-    func save(output: Int, defaults: UserDefaults = .standard) {
+    /// Loads margins saved for `output`, adapting proportionally once from the fixed reference
+    /// canvas size if one was saved (prevents drift when switching between instrument layouts).
+    static func loadAdapted(output: Int, width: Int, height: Int, defaults: UserDefaults = .standard) -> DisplayViewArea {
+        let base = load(output: output, defaults: defaults)
+        guard !base.isFull,
+              let ref = defaults.array(forKey: referenceKey(output)) as? [Int],
+              ref.count == 2, ref[0] > 0, ref[1] > 0 else {
+            return base
+        }
+        let adapted = Cfmoto450CLCPolicy.adaptMargins(
+            .init(left: base.left, right: base.right, top: base.top, bottom: base.bottom),
+            from: .init(width: ref[0], height: ref[1]),
+            to: .init(width: width, height: height),
+            minimumSide: Self.minimumSide
+        )
+        return DisplayViewArea(left: adapted.left, right: adapted.right, top: adapted.top, bottom: adapted.bottom)
+    }
+
+    func save(output: Int, referenceWidth: Int? = nil, referenceHeight: Int? = nil, defaults: UserDefaults = .standard) {
         if isFull && output != Self.kove800XHardOutputID {
             defaults.removeObject(forKey: Self.key(output))
+            defaults.removeObject(forKey: Self.referenceKey(output))
         } else {
             defaults.set([left, right, top, bottom], forKey: Self.key(output))
+            if let referenceWidth, let referenceHeight, referenceWidth > 0, referenceHeight > 0 {
+                defaults.set([referenceWidth, referenceHeight], forKey: Self.referenceKey(output))
+            } else {
+                defaults.removeObject(forKey: Self.referenceKey(output))
+            }
         }
     }
 }
@@ -101,6 +126,7 @@ final class MarginStepper: UIControl {
 final class ViewAreaPreview: UIView {
     private var frameSize = (width: 16, height: 9)
     private var area = DisplayViewArea.Rect(x: 0, y: 0, width: 16, height: 9)
+    var showsCircularGuide = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -138,6 +164,16 @@ final class ViewAreaPreview: UIView {
         let border = UIBezierPath(roundedRect: outer, cornerRadius: 4)
         border.lineWidth = 1
         border.stroke()
+        if showsCircularGuide {
+            let diameter = min(outer.width, outer.height)
+            let circleRect = CGRect(x: outer.midX - diameter / 2, y: outer.midY - diameter / 2,
+                                    width: diameter, height: diameter)
+            let guide = UIBezierPath(ovalIn: circleRect)
+            guide.lineWidth = 1.25
+            guide.setLineDash([4, 3], count: 2, phase: 0)
+            UIColor.systemOrange.withAlphaComponent(0.85).setStroke()
+            guide.stroke()
+        }
     }
 }
 #endif

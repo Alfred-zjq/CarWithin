@@ -54,8 +54,9 @@ code += '    func checkBrands() {\n' + brands + '''
         precondition(kove.count == 1 && kove[0].0 == CWL("凯越") && kove[0].1.contains(.kove450RR)
                      && kove[0].1.contains(.kove800XHard) && !kove[0].1.contains(.koveInstrument))
         precondition(brands.filter { $0.0 == CWL("春风") }.map { $0.1 } ==
-                     [[.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .cfmoto500SR]])
+                     [[.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450CLC, .cfmoto675SRR, .cfmoto500SR]])
         precondition(HeadUnitOutput.cfmoto800MTX.title.hasSuffix(CWL("（实验）")))
+        precondition(HeadUnitOutput.cfmoto450CLC.title.hasSuffix(CWL("（实验）")))
         precondition(brands.filter { $0.0 == CWL("本田") }.map { $0.1 } ==
                      [[.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150]])
         precondition(brands.filter { $0.0 == CWL("豪爵") }.map { $0.1 } == [[.ufr150vvl]])
@@ -91,7 +92,7 @@ code += '    func checkBrands() {\n' + brands + '''
         }
         for (id, expected) in [(55, HeadUnitOutput.benelli552X2024), (56, .benelli552X2024Test2),
                                (57, .benelli552X2025), (58, .benelli552X2026), (59, .zeehoAE3),
-                               (60, .zontes150D), (61, .cfmoto800MTX), (62, .voge250RR)] {
+                               (60, .zontes150D), (61, .cfmoto800MTX), (62, .voge250RR), (63, .cfmoto450CLC)] {
             defaults.set(id, forKey: "headUnitOutputV2")
             restore()
             precondition(outputMode == expected && expected.rawValue == id)

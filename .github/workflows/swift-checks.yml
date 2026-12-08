@@ -15,7 +15,7 @@ jobs:
   regression:
     name: Swift core and legacy 6.2
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,3 +24,29 @@ jobs:
         run: python3 Tools/verify_legacy62.py
       - name: Run Swift core tests
         run: bash Tools/test.sh
+      - name: Run motorcycle & PXC smoke checks
+        run: |
+          bash Tools/test_motorcycle.sh
+          bash Tools/test_tailing.sh
+          bash Tools/test_zeeho62_handshake.sh
+          bash Tools/test_kove450rr.sh
+      - name: Verify generated Xcode project is up to date
+        run: |
+          python3 Tools/generate_project.py
+          git diff --exit-code TDSCarKit.xcodeproj
+      - name: Build and package unsigned iOS IPA
+        run: |
+          TDS_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC python3 Tools/generate_project.py
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit -sdk iphoneos -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO -derivedDataPath build/ipa build
+          rm -rf build/ipa/Payload build/ipa/CarWithin-450clc-unsigned.ipa
+          mkdir -p build/ipa/Payload
+          cp -R build/ipa/Build/Products/Release-iphoneos/TDSCarKit.app build/ipa/Payload/
+          (cd build/ipa && zip -r -y CarWithin-450clc-unsigned.ipa Payload)
+          ls -lh build/ipa/CarWithin-450clc-unsigned.ipa
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-450clc-unsigned-ipa
+          path: build/ipa/CarWithin-450clc-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

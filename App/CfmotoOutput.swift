@@ -58,12 +58,18 @@ final class CfmotoOutput {
     func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
-               onReconnected: ((String) -> Void)? = nil, testPattern: Bool = false) {
+               onReconnected: ((String) -> Void)? = nil,
+               onAttemptStarted: ((UUID) -> Void)? = nil,
+               onNegotiatedSize: ((PxcConnection.MediaSize, Int, UUID) -> Void)? = nil,
+               onInput: ((ZeehoInputEvent, UUID) -> Void)? = nil,
+               acknowledgesButtonEvents: Bool = false, testPattern: Bool = false) {
         stop()
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                            phone: phone, profile: profile, testPattern: testPattern,
+                           acknowledgesButtonEvents: acknowledgesButtonEvents,
                            onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp,
-                           onReconnected: onReconnected)
+                           onReconnected: onReconnected, onAttemptStarted: onAttemptStarted,
+                           onNegotiatedSize: onNegotiatedSize, onInput: onInput)
         session = next
         next.start()
     }
@@ -88,6 +94,10 @@ final class CfmotoOutput {
         let requestKeyframe: () -> Void
         let onGiveUp: (() -> Void)?
         let onReconnected: ((String) -> Void)?
+        let onAttemptStarted: ((UUID) -> Void)?
+        let onNegotiatedSize: ((PxcConnection.MediaSize, Int, UUID) -> Void)?
+        let onInput: ((ZeehoInputEvent, UUID) -> Void)?
+        let acknowledgesButtonEvents: Bool
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
@@ -103,6 +113,7 @@ final class CfmotoOutput {
         private let phone: TailingPhoneInfo
         private var encodeWidth: Int
         private var encodeHeight: Int
+        private var appliedMediaGeneration = 0
         /// 极核逻辑：帧率、码率不写死，跟仪表协商结果走。
         /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
         private var effectiveFps: Int
@@ -127,15 +138,20 @@ final class CfmotoOutput {
         private var status = ""
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
-             profile: CfmotoProfile, testPattern: Bool, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+             profile: CfmotoProfile, testPattern: Bool, acknowledgesButtonEvents: Bool,
+             onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)?,
-             onReconnected: ((String) -> Void)?) {
+             onReconnected: ((String) -> Void)?,
+             onAttemptStarted: ((UUID) -> Void)?,
+             onNegotiatedSize: ((PxcConnection.MediaSize, Int, UUID) -> Void)?,
+             onInput: ((ZeehoInputEvent, UUID) -> Void)?) {
             self.queue = queue
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.phone = phone
             self.profile = profile
             self.testPattern = testPattern
+            self.acknowledgesButtonEvents = acknowledgesButtonEvents
             self.encodeWidth = profile.pxcWidth
             self.encodeHeight = profile.pxcHeight
             self.effectiveFps = profile.fps
@@ -145,6 +161,9 @@ final class CfmotoOutput {
             self.requestKeyframe = requestKeyframe
             self.onGiveUp = onGiveUp
             self.onReconnected = onReconnected
+            self.onAttemptStarted = onAttemptStarted
+            self.onNegotiatedSize = onNegotiatedSize
+            self.onInput = onInput
         }
 
         func start() {
@@ -154,6 +173,7 @@ final class CfmotoOutput {
                 var retryAttempt = 0
                 let retryDelays = isVoge250RR ? [3.0, 5.0, 10.0, 30.0] : [1.5, 3.0, 5.0]
                 var disconnectedSince: TimeInterval?
+                var forceDirectGatewayNext = false
                 let identityProvider: () throws -> TailingIdentity =
                     profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
                 if profile.pxcVariant == .easyConnLegacy, !waitForFirstVideoFrame() {
@@ -192,18 +212,29 @@ final class CfmotoOutput {
                         }
                         attemptAddress = current
                     }
+                    let attemptID = UUID()
+                    let skipDiscovery = profile.pxcVariant == .cfmoto450CLC && targetAddress.isEmpty && forceDirectGatewayNext
+                    forceDirectGatewayNext = false
+                    onAttemptStarted?(attemptID)
                     let conn = PxcConnection(localIP: attemptAddress, targetIP: targetAddress,
                                              phone: phone, dashboard: profile.label,
                                              identityProvider: identityProvider,
                                              discoversEasyConn: profile.discoversEasyConn,
+                                             skipDiscoveryForAttempt: skipDiscovery,
                                              variant: profile.pxcVariant,
                                              acknowledgesInstrumentLog: profile.acknowledgesInstrumentLog,
-                                             packageOverride: profile.packageOverride, log: onLog)
+                                             acknowledgesButtonEvents: acknowledgesButtonEvents,
+                                             packageOverride: profile.packageOverride,
+                                             onNegotiatedSize: onNegotiatedSize.map { cb in { size, gen in cb(size, gen, attemptID) } },
+                                             onInput: onInput.map { cb in { event in cb(event, attemptID) } }, log: onLog)
                     guard installConnection(conn) else { break }
+                    var handshakeSucceeded = false
                     do {
                         try conn.start()
+                        handshakeSucceeded = true
                         guard active else { break }
                         let size = conn.mediaSize
+                        let initialMediaGen = conn.currentMediaGeneration
                         let recovered = disconnectedSince != nil && onReconnected != nil
                         queue.sync {
                             if recovered {
@@ -212,12 +243,16 @@ final class CfmotoOutput {
                             }
                             encodeWidth = size.width
                             encodeHeight = size.height
+                            appliedMediaGeneration = initialMediaGen
                             // 极核逻辑：用仪表报的 fps，码率按 2.5 Mbit/s @25 FPS 线性换算。
                             // 例：仪表报 25 → 2.5 Mbit/s，报 30 → 3.0 Mbit/s。
-                            effectiveFps = profile.pxcVariant == .easyConnLegacy ? 30 : ((profile == .fiveInch || isVoge250RR) ? size.fps : profile.fps)
-                            effectiveBitrate = profile.pxcVariant == .easyConnLegacy ? 6_000_000 : (profile == .fiveInch ? CfmotoProfile.bitrate(for: size.fps) : profile.bitrate)
+                            effectiveFps = profile.pxcVariant == .easyConnLegacy ? 30 : ((profile == .fiveInch || isVoge250RR || profile.pxcVariant == .cfmoto450CLC) ? size.fps : profile.fps)
+                            effectiveBitrate = profile.pxcVariant == .easyConnLegacy ? 6_000_000 : (profile == .fiveInch ? CfmotoProfile.bitrate(for: size.fps) : (profile.pxcVariant == .cfmoto450CLC && size.fps != profile.fps ? min(4_500_000, max(2_000_000, CfmotoProfile.bitrate(for: size.fps))) : profile.bitrate))
                             encoder?.invalidate()
                             encoder = nil
+                            scaledBuffer = nil
+                            scaledBufferSize = (0, 0)
+                            lock.withLock { encoded = nil }
                             lastKeyframe = -.infinity
                         }
                         onLog("\(profile.label)协商尺寸 \(size.width)×\(size.height)@\(size.fps)，编码 \(effectiveFps) FPS / \(String(format: "%.1f", Double(effectiveBitrate) / 1_000_000)) Mbit/s")
@@ -231,13 +266,15 @@ final class CfmotoOutput {
                             break
                         }
                         var first = true
+                        var needsGenerationKeyframe = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         let respondsToEveryPull = profile.pxcVariant.respondsToEveryPull
                         let usesPacedFrameReplies = usesFreshVideoRecovery
-                        let interval = 1.0 / Double(effectiveFps)
+                        var interval = 1.0 / Double(max(1, effectiveFps))
                         while active {
                             try conn.checkHealth()
-                            if respondsToEveryPull { try conn.waitForH264Request() }
+                            var currentGrant: PxcConnection.MediaGrant?
+                            if respondsToEveryPull { currentGrant = try conn.waitForH264Grant() }
                             let ready = queue.sync { profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil }
                             if usesPacedFrameReplies {
                                 if !ready {
@@ -260,48 +297,95 @@ final class CfmotoOutput {
                                     else { Thread.sleep(forTimeInterval: ready ? min(remaining, 0.04) : 0.05) }
                                     continue
                                 }
-                                if !respondsToEveryPull { try conn.waitForH264Request() }
+                                if !respondsToEveryPull { currentGrant = try conn.waitForH264Grant() }
                                 nextFrame = ProcessInfo.processInfo.systemUptime + interval
                             }
                             guard active else { break }
+                            if profile.pxcVariant == .cfmoto450CLC, let grant = currentGrant {
+                                let reconfigured = queue.sync { () -> Bool in
+                                    guard grant.generation != appliedMediaGeneration
+                                        || grant.size.width != encodeWidth
+                                        || grant.size.height != encodeHeight
+                                        || grant.size.fps != effectiveFps else { return false }
+                                    appliedMediaGeneration = grant.generation
+                                    encodeWidth = grant.size.width
+                                    encodeHeight = grant.size.height
+                                    effectiveFps = max(1, grant.size.fps)
+                                    effectiveBitrate = grant.size.fps == profile.fps
+                                        ? profile.bitrate
+                                        : min(4_500_000, max(2_000_000, CfmotoProfile.bitrate(for: grant.size.fps)))
+                                    encoder?.invalidate()
+                                    encoder = nil
+                                    scaledBuffer = nil
+                                    scaledBufferSize = (0, 0)
+                                    lock.withLock { encoded = nil }
+                                    lastKeyframe = -.infinity
+                                    return true
+                                }
+                                if reconfigured {
+                                    interval = 1.0 / Double(max(1, effectiveFps))
+                                    nextFrame = ProcessInfo.processInfo.systemUptime + interval
+                                    needsGenerationKeyframe = true
+                                    onLog("\(profile.label)重建编码器 → \(grant.size.width)×\(grant.size.height)@\(effectiveFps)（代次 \(grant.generation)）")
+                                }
+                            }
+                            let requireKeyframe = first || (profile.pxcVariant == .cfmoto450CLC && needsGenerationKeyframe)
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active, let image = nextImage() else { return nil }
-                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: requireKeyframe)
                             }
-                            guard let result else {
+                            let usableResult: H264EncodedFrame?
+                            if let result, !(profile.pxcVariant == .cfmoto450CLC && needsGenerationKeyframe && !result.isKeyframe) {
+                                usableResult = result
+                            } else {
+                                usableResult = nil
+                            }
+                            guard let frame = usableResult else {
                                 if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
-                                // 仪表已经拉帧，这里保留请求，最多等 3 秒以容忍锁屏重建期间的编码恢复与关键帧到达。
+                                // 仪表已经拉帧，在当前许可内有界等待并强制关键帧，避免丢弃 114 导致停流。
                                 var recovered: H264EncodedFrame?
                                 for _ in 0..<60 where active && recovered == nil {
                                     try conn.checkHealth()
                                     Thread.sleep(forTimeInterval: 0.05)
-                                    recovered = queue.sync {
+                                    let candidate = queue.sync { () -> H264EncodedFrame? in
                                         guard let image = nextImage() else { return nil }
                                         return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                    }
+                                    if let candidate, !(profile.pxcVariant == .cfmoto450CLC && needsGenerationKeyframe && !candidate.isKeyframe) {
+                                        recovered = candidate
                                     }
                                 }
                                 guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
                                 try conn.sendH264(recovered.data, keyframe: recovered.isKeyframe)
                                 retryAttempt = 0; disconnectedSince = nil
                                 first = false
+                                if recovered.isKeyframe { needsGenerationKeyframe = false }
                                 report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
                                 continue
                             }
-                            try conn.sendH264(result.data, keyframe: result.isKeyframe)
+                            try conn.sendH264(frame.data, keyframe: frame.isKeyframe)
                             retryAttempt = 0; disconnectedSince = nil
                             first = false
+                            if frame.isKeyframe { needsGenerationKeyframe = false }
                             report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
                         }
                     } catch {
                         if active {
-                            if profile.discoversEasyConn && !profile.pxcVariant.respondsToEveryPull && profile.pxcVariant != .easyConnLegacy && profile.pxcVariant != .cfmoto800MTX {
+                            if profile.discoversEasyConn && !profile.pxcVariant.respondsToEveryPull && profile.pxcVariant != .easyConnLegacy && profile.pxcVariant != .cfmoto800MTX && profile.pxcVariant != .cfmoto450CLC {
                                 onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                 break
                             }
                             let now = ProcessInfo.processInfo.systemUptime
                             if disconnectedSince == nil { disconnectedSince = now }
+                            let shouldFallbackToGateway = profile.pxcVariant == .cfmoto450CLC
+                                && targetAddress.isEmpty && !handshakeSucceeded && !skipDiscovery && conn.usedDiscoveredEndpoint
                             clearConnection(conn)
                             conn.close()
+                            if shouldFallbackToGateway {
+                                forceDirectGatewayNext = true
+                                onLog("\(profile.label) mDNS 候选握手失败（\(error.localizedDescription)），立即以独立会话回落网关 .1:10930")
+                                continue
+                            }
                             if !isVoge250RR, let since = disconnectedSince, reconnectExpired(since: since, now: now) { break }
                             let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                             retryAttempt += 1

@@ -350,6 +350,7 @@ struct TailingTests {
         let stableIdentity = try TailingIdentity.generate()
         try ns150gx25Session(identity: stableIdentity)
         try cfmoto800MTXSession(identity: stableIdentity)
+        try cfmoto450CLCSession(identity: stableIdentity)
         try voge250RRSession()
         try ns150laSession(delayedProbe: true)
         try cancelNS150LAWakeProbe()
