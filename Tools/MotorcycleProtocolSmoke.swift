@@ -11,7 +11,7 @@ private final class Box<T>: @unchecked Sendable {
     func set(_ value: T) { lock.lock(); self.value = value; lock.unlock() }
 }
 enum PxcConnection {
-    enum Variant { case standard, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR }
+    enum Variant { case standard, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, cfmoto450CLC, voge250RR }
 }
 struct CfmotoProfile {
     let width: Int; let height: Int; let fps: Int; let bitrate: Int; let label: String
@@ -30,7 +30,7 @@ final class ThinkerRideBLE {
 @main struct MotorcycleProtocolTests {
     static func main() throws {
         let profilesByTransport: [(MotorcycleProfile.Transport, Set<MotorcycleProfile>)] = [
-            (.easyConn, [.cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .benelliTRK, .vogeDS800X,
+            (.easyConn, [.cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450CLC, .cfmoto675SRR, .benelliTRK, .vogeDS800X,
                          .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .ns150la, .sundiroNS125LA,
                          .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR,
                          .kove800XEasyConn, .kove450RRHighPerf, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D]),
@@ -70,6 +70,13 @@ final class ThinkerRideBLE {
                    "800MT-X uses 448x736 portrait PXC settings")
         try expect(MotorcycleProfile.cfmoto800MTX.menuTitle.hasSuffix(CWL("（实验）")),
                    "800MT-X remains marked experimental until verified on vehicle")
+        let clc450 = MotorcycleProfile.cfmoto450CLC.pxcProfile
+        try expect(clc450.width == 480 && clc450.height == 480 && clc450.fps == 30 && clc450.bitrate == 3_500_000
+                   && clc450.discoversEasyConn && clc450.pxcVariant == .cfmoto450CLC
+                   && !clc450.acknowledgesInstrumentLog && clc450.packageOverride == nil,
+                   "450CL-C uses 480x480 square PXC baseline settings")
+        try expect(MotorcycleProfile.cfmoto450CLC.menuTitle.hasSuffix(CWL("（实验）")),
+                   "450CL-C remains marked experimental until verified on vehicle")
         let nwg = MotorcycleProfile.wuyangNWG150.pxcProfile
         try expect(nwg.width == 1024 && nwg.height == 600 && nwg.pxcVariant == .ns150la && nwg.discoversEasyConn,
                    "NWG150 uses its instrument canvas and the handshake tested on the vehicle")
@@ -85,7 +92,7 @@ final class ThinkerRideBLE {
         let rt150e = MotorcycleProfile.zongshenRT150E.pxcProfile
         try expect(rt150e.width == 480 && rt150e.height == 720 && rt150e.fps == 24 && rt150e.pxcVariant == .ns125la && rt150e.packageOverride == "net.easyconn.carman.easyride", "RT150E portrait PXC settings")
         try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.packageOverride != nil } == [.zongshenRT150E, .ufr150vvl, .zontes150D], "PXC package override limited to the designated profiles")
-        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.pxcVariant != .standard } == [.cfmoto800MTX, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .kove800XEasyConn, .voge250RR, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D],
+        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.pxcVariant != .standard } == [.cfmoto800MTX, .cfmoto450CLC, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .kove800XEasyConn, .voge250RR, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D],
                    "only known profiles use nonstandard PXC variants")
         let voge = MotorcycleProfile.voge250RR
         try expect(voge.transport == .easyConn && voge.pxcProfile.pxcVariant == .voge250RR

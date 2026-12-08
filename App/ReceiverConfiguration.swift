@@ -42,6 +42,8 @@ struct ReceiverConfiguration {
     var cfmotoProfile: CfmotoProfile?
     var motorcycleProfile: MotorcycleProfile?
     var motorcycleAddress: String?
+    /// 春风 450CL-C 车把按键映射开关（实验）；默认关闭，仅记录诊断日志、不注入 HID。
+    var cfmoto450CLCHandlebarInput = false
     var eryaVideoPort: UInt16 = 11111
     var eryaControlPort: UInt16 = 11113
     var motorcycleBluetoothID: UUID?

@@ -383,9 +383,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case zontes150D = 60
         case cfmoto800MTX = 61
         case voge250RR = 62
+        case cfmoto450CLC = 63
         case carLinkDirect = 201
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450CLC, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -447,6 +448,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .cfmoto700MT: return .cfmoto700MT
             case .cfmoto800MT: return .cfmoto800MT
             case .cfmoto800MTX: return .cfmoto800MTX
+            case .cfmoto450CLC: return .cfmoto450CLC
             case .cfmoto675SRR: return .cfmoto675SRR
             case .benelli552X2024: return .benelli552X2024
             case .benelli552X2024Test2: return .benelli552X2024Test2
@@ -521,6 +523,29 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             airPlayRoutePicker.accessibilityTraits.insert(.notEnabled)
         }
     }
+    private static let cfmoto450CLCNegotiatedSizeKey = "cfmoto450CLC.negotiatedSize"
+    private static let cfmoto450CLCHandlebarControlKey = "cfmoto450CLCHandlebarControl"
+    private var cfmoto450CLCAutoSyncRemaining = 1
+    /// Snapshot of the CarPlay source canvas actually declared for the active 450CL-C session.
+    private var activeCfmoto450CLCSource: Cfmoto450CLCPolicy.PixelSize?
+    private var activeCfmoto450CLCRunID: UUID?
+    private var activeCfmoto450CLCAttempt: UUID?
+    private var activeCfmoto450CLCMediaGen = -1
+
+    private func savedCfmoto450CLCNegotiatedSize() -> Cfmoto450CLCPolicy.PixelSize? {
+        guard let values = UserDefaults.standard.array(forKey: Self.cfmoto450CLCNegotiatedSizeKey) as? [Int],
+              values.count == 2 else { return nil }
+        return Cfmoto450CLCPolicy.alignNegotiatedSize(width: values[0], height: values[1])
+    }
+
+    private func saveCfmoto450CLCNegotiatedSize(_ size: Cfmoto450CLCPolicy.PixelSize?) {
+        if let size {
+            UserDefaults.standard.set([size.width, size.height], forKey: Self.cfmoto450CLCNegotiatedSizeKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.cfmoto450CLCNegotiatedSizeKey)
+        }
+    }
+
     private var outputMode: HeadUnitOutput {
         let index = headUnitOutput.selectedSegmentIndex
         return HeadUnitOutput.menuOrder.indices.contains(index) ? HeadUnitOutput.menuOrder[index] : .browser
@@ -1120,7 +1145,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .zeeho62:
                 guard self.outputMode == .zeeho else { return }
             case .cfmoto:
-                guard self.outputMode.cfmoto || self.outputMode == .cfmoto800MTX else { return }
+                guard self.outputMode.cfmoto || self.outputMode == .cfmoto800MTX || self.outputMode == .cfmoto450CLC else { return }
             }
             let reason = instrument == .ninebot
                 ? CWL("九号仪表已回连，正在恢复 CarPlay 视频源")
@@ -1284,6 +1309,44 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.hideFullscreen()
         }
         receiver.onFailure = { [weak self] in self?.stop() }
+        receiver.onCfmoto450CLCAttemptStarted = { [weak self] runID, attemptID in
+            guard let self, self.running, self.outputMode == .cfmoto450CLC,
+                  self.receiver.isCurrentRun(runID) else { return }
+            self.activeCfmoto450CLCRunID = runID
+            self.activeCfmoto450CLCAttempt = attemptID
+            self.activeCfmoto450CLCMediaGen = -1
+        }
+        receiver.onCfmoto450CLCNegotiatedSize = { [weak self] size, mediaGen, runID, attemptID in
+            guard let self, self.running, self.outputMode == .cfmoto450CLC,
+                  self.instrumentSourceRecovery == nil,
+                  self.receiver.isCurrentRun(runID),
+                  self.activeCfmoto450CLCRunID == runID,
+                  self.activeCfmoto450CLCAttempt == attemptID,
+                  mediaGen >= self.activeCfmoto450CLCMediaGen else { return }
+            self.activeCfmoto450CLCMediaGen = mediaGen
+            guard let negotiated = Cfmoto450CLCPolicy.alignNegotiatedSize(width: size.width, height: size.height) else { return }
+            let activeSource = self.activeCfmoto450CLCSource ?? Cfmoto450CLCPolicy.defaultCanvas
+            let previousSaved = self.savedCfmoto450CLCNegotiatedSize()
+            if previousSaved == nil {
+                self.saveCfmoto450CLCNegotiatedSize(negotiated)
+                self.log("春风 450CL-C 已记录首次实车协商尺寸 \(negotiated.width)×\(negotiated.height)")
+                self.reloadVisibleSettings()
+            }
+            guard let candidate = Cfmoto450CLCPolicy.shouldAutoSyncCanvas(
+                currentSource: activeSource,
+                negotiated: negotiated,
+                remainingBudget: self.cfmoto450CLCAutoSyncRemaining
+            ) else { return }
+            // Persist before restart and consume the one-shot launch budget up front to avoid loops.
+            self.saveCfmoto450CLCNegotiatedSize(negotiated)
+            self.cfmoto450CLCAutoSyncRemaining = 0
+            let reason = "春风 450CL-C 仪表协商尺寸 \(negotiated.width)×\(negotiated.height)，对齐 CarPlay 画布为 \(candidate.sourceSize.width)×\(candidate.sourceSize.height)"
+            if UIApplication.shared.applicationState == .active || self.keepAlive.isRunning {
+                self.restartCarPlay(reason: reason, preservingBackgroundAudio: self.keepAlive.isRunning)
+            } else {
+                self.log("\(reason)（后台暂不重启，下次启动生效）")
+            }
+        }
         receiver.onInstrumentRecoveryExpired = { [weak self] instrument in
             guard let self, self.running,
                   (instrument == .cfmoto && self.outputMode.cfmoto) ||
@@ -1439,6 +1502,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if let profile = outputMode.motorcycleProfile {
             let baseIcon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+            if profile == .cfmoto450CLC {
+                let canvas: Cfmoto450CLCPolicy.PixelSize
+                if let saved = savedCfmoto450CLCNegotiatedSize() {
+                    canvas = Cfmoto450CLCPolicy.normalizedCarPlaySource(for: saved).sourceSize
+                } else {
+                    canvas = Cfmoto450CLCPolicy.defaultCanvas
+                }
+                let icon = Cfmoto450CLCPolicy.physicalWidthMM(baseWidthMM: baseIcon, canvas: canvas)
+                return DisplayPlan(width: canvas.width, height: canvas.height, fps: 30, codec: .h264, iconWidthMM: icon)
+            }
             // 800MT-X 为 7 寸竖屏，将横屏语义的图标宽度按比例折算为竖屏物理宽，避免 CarPlay 按 15 寸竖屏缩小图标与字号。
             let icon = profile == .cfmoto800MTX
                 ? max(100, min(400, Int((Double(baseIcon) * Double(profile.width) / Double(profile.height)).rounded())))
@@ -1784,7 +1857,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
         config.widthPhysicalMM = plan.iconWidthMM
-        config.viewArea = DisplayViewArea.load(output: outputMode.rawValue)
+        activeCfmoto450CLCSource = outputMode == .cfmoto450CLC
+            ? Cfmoto450CLCPolicy.PixelSize(width: plan.width, height: plan.height)
+            : nil
+        activeCfmoto450CLCRunID = nil
+        activeCfmoto450CLCAttempt = nil
+        activeCfmoto450CLCMediaGen = -1
+        config.viewArea = outputMode == .cfmoto450CLC
+            ? DisplayViewArea.loadAdapted(output: outputMode.rawValue, width: plan.width, height: plan.height)
+            : DisplayViewArea.load(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
         if carButtonSwitch.isOn {
@@ -1815,6 +1896,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             config.motorcycleAddress = (motorcycleAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             config.motorcycleBluetoothID = UserDefaults.standard.string(forKey: motorcycleBluetoothKey).flatMap(UUID.init(uuidString:))
+            config.cfmoto450CLCHandlebarInput = (profile == .cfmoto450CLC)
+                && UserDefaults.standard.bool(forKey: Self.cfmoto450CLCHandlebarControlKey)
         }
         if let profile = cfmotoProfile {
             config.cfmotoAddress = (cfmotoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2217,7 +2300,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if modeControl.selectedSegmentIndex == 1 {
             log("本机 CarPlay 启动计时：开始")
         }
-        if !restartingAutomatically { networkRestartCount = 0 }
+        if !restartingAutomatically {
+            networkRestartCount = 0
+            cfmoto450CLCAutoSyncRemaining = 1
+        }
         clearStartupHint()
         updateCheckTask?.cancel()
         view.endEditing(true)
@@ -2575,6 +2661,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCarLinkStatus(CWL("等待启动 CarPlay。"))
         carLinkPairingAlert?.dismiss(animated: true)
         running = false
+        activeCfmoto450CLCSource = nil
+        activeCfmoto450CLCRunID = nil
+        activeCfmoto450CLCAttempt = nil
+        activeCfmoto450CLCMediaGen = -1
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
@@ -2914,9 +3004,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
-            if (preservingBackgroundAudio || recoveringInstrument != nil), self.outputMode != recoveryOutput {
+            if (preservingBackgroundAudio || recoveringInstrument != nil || recoveryOutput == .cfmoto450CLC), self.outputMode != recoveryOutput {
                 if recoveringNinebot { self.stopVehicleProjection() }
-                self.keepAlive.stop()
+                if preservingBackgroundAudio || recoveringInstrument != nil { self.keepAlive.stop() }
                 self.endProjectionActivity()
                 return
             }
@@ -3022,7 +3112,7 @@ extension ReceiverViewController {
             (CWL("九号"), [.ninebot43, .ninebot, .ninebotSeven]),
             (CWL("台铃"), [.tailing, .tailingSeven]),
             (CWL("极核"), [.zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3]),
-            (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .cfmoto500SR]),
+            (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450CLC, .cfmoto675SRR, .cfmoto500SR]),
             (CWL("首驱"), [.shouqu, .shouqu5, .shouqu5JPEG, .shouqu62]),
             (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150]),
             (CWL("赛科龙"), [.zongshenRT150E]),
@@ -3710,7 +3800,22 @@ extension ReceiverViewController {
     fileprivate func displayPage() -> SettingsPageController {
         page(CWL("画面")) { [unowned self] in
             if let profile = outputMode.motorcycleProfile {
-                return [SettingsSection(profile.title, footer: profile.instructions, [.info(CWL("仪表画面"), profile.detail)]),
+                var infoRows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail)]
+                if profile == .cfmoto450CLC {
+                    let plan = planDisplay(for: targetScreen)
+                    if let saved = savedCfmoto450CLCNegotiatedSize() {
+                        infoRows.append(.info(CWL("已记录仪表尺寸"), "\(saved.width)×\(saved.height) → CarPlay \(plan.width)×\(plan.height)"))
+                        if !running {
+                            infoRows.append(.action(CWL("重置已记录尺寸"), icon: ("arrow.counterclockwise", .systemOrange)) { [unowned self] in
+                                self.saveCfmoto450CLCNegotiatedSize(nil)
+                                self.reloadVisibleSettings()
+                            })
+                        }
+                    } else {
+                        infoRows.append(.info(CWL("当前 CarPlay 画布"), "\(plan.width)×\(plan.height)（首次连接后自动记忆实车尺寸）"))
+                    }
+                }
+                return [SettingsSection(profile.title, footer: profile.instructions, infoRows),
                     viewAreaSection(),
                     SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])]
             }
@@ -3805,7 +3910,10 @@ extension ReceiverViewController {
         SettingsSection(footer: CWL("只让 CarPlay 画在输出画面的一部分，其余留黑。用于只显示画面一部分的仪表或自定义仪表布局。"), [
             .page(CWL("CarPlay 显示区域"), icon: ("rectangle.inset.filled", .systemGreen), detail: { [unowned self] in
                 let plan = self.planDisplay(for: self.targetScreen)
-                let area = DisplayViewArea.load(output: self.outputMode.rawValue)
+                let output = self.outputMode.rawValue
+                let area = self.outputMode == .cfmoto450CLC
+                    ? DisplayViewArea.loadAdapted(output: output, width: plan.width, height: plan.height)
+                    : DisplayViewArea.load(output: output)
                 guard !area.isFull else { return CWL("全屏") }
                 let rect = area.rect(width: plan.width, height: plan.height)
                 return "\(rect.width)×\(rect.height)"
@@ -3816,48 +3924,77 @@ extension ReceiverViewController {
     /// Margins of the CarPlay area inside the output frame, saved per output.
     fileprivate func viewAreaPage() -> SettingsPageController {
         let output = outputMode.rawValue
+        let isCircularDial = outputMode == .cfmoto450CLC
         let preview = ViewAreaPreview()
+        preview.showsCircularGuide = isCircularDial
         let summary = StatusLabel()
         summary.numberOfLines = 0
         summary.font = .preferredFont(forTextStyle: .footnote)
         summary.textColor = .secondaryLabel
         return page(CWL("CarPlay 显示区域")) { [unowned self] in
             let plan = self.planDisplay(for: self.targetScreen)
+            func activeArea() -> DisplayViewArea {
+                isCircularDial
+                    ? DisplayViewArea.loadAdapted(output: output, width: plan.width, height: plan.height)
+                    : DisplayViewArea.load(output: output)
+            }
             func refresh() {
-                let rect = DisplayViewArea.load(output: output).rect(width: plan.width, height: plan.height)
+                let rect = activeArea().rect(width: plan.width, height: plan.height)
                 preview.update(width: plan.width, height: plan.height, area: rect)
                 summary.text = CWL("输出画面 {1}×{2}；CarPlay 区域 {3}×{4}，起点 ({5}, {6})。", [
                     String(plan.width), String(plan.height), String(rect.width), String(rect.height),
                     String(rect.x), String(rect.y)])
             }
             refresh()
-            let current = DisplayViewArea.load(output: output)
+            let current = activeArea()
             func margin(_ title: String, _ side: WritableKeyPath<DisplayViewArea, Int>, limit: Int) -> SettingsRow {
                 let stepper = MarginStepper(maximum: limit)
                 stepper.value = current[keyPath: side]
                 stepper.isEnabled = !self.running
                 stepper.addAction(UIAction { _ in
-                    var area = DisplayViewArea.load(output: output)
+                    var area = activeArea()
                     area[keyPath: side] = stepper.value
-                    area.save(output: output)
+                    if isCircularDial {
+                        area.save(output: output, referenceWidth: plan.width, referenceHeight: plan.height)
+                    } else {
+                        area.save(output: output)
+                    }
                     refresh()
                 }, for: .valueChanged)
                 return .control(title, stepper)
             }
+            var actions: [SettingsRow] = []
+            if isCircularDial {
+                let canvas = Cfmoto450CLCPolicy.PixelSize(width: plan.width, height: plan.height)
+                if let preset = Cfmoto450CLCPolicy.circularSafeMargins(for: canvas) {
+                    actions.append(.action(CWL("应用圆屏安全内缩"), icon: ("circle.dashed.inset.filled", .systemOrange)) { [unowned self] in
+                        guard !self.running else { return }
+                        DisplayViewArea(left: preset.left, right: preset.right, top: preset.top, bottom: preset.bottom)
+                            .save(output: output, referenceWidth: plan.width, referenceHeight: plan.height)
+                        (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                    })
+                } else {
+                    actions.append(.info(CWL("圆屏安全内缩"), CWL("当前画布内切方框小于 320 px，请手动微调边距")))
+                }
+            }
+            actions.append(.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
+                guard !self.running else { return }
+                DisplayViewArea.full.save(output: output)
+                (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+            })
+            let dialFooter = isCircularDial
+                ? "\n" + CWL("橙色虚线为圆形表盘参考线（实际可视区以实车为准）。手动保存边距后会随界面尺寸按比例自适应。")
+                : ""
             return [
                 SettingsSection(self.headUnitOutput.selectedTitle, [.view(preview), .view(summary)]),
                 SettingsSection(CWL("边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "")
-                    + CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。"), [
+                    + CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。") + dialFooter, [
                     margin(CWL("左"), \.left, limit: plan.width),
                     margin(CWL("右"), \.right, limit: plan.width),
                     margin(CWL("上"), \.top, limit: plan.height),
                     margin(CWL("下"), \.bottom, limit: plan.height)
                 ]),
-                SettingsSection([.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
-                    guard !self.running else { return }
-                    DisplayViewArea.full.save(output: output)
-                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
-                }])
+                SettingsSection(actions)
             ]
         }
     }
@@ -4052,6 +4189,16 @@ extension ReceiverViewController {
             if outputMode == .zeehoAE6 {
                 return [SettingsSection(footer: CWL("当前档位使用极核仪表按键。上下键移动焦点，确认键选择，长按确认唤出 Siri。"), [])]
             }
+            var sections: [SettingsSection] = []
+            if outputMode == .cfmoto450CLC {
+                let pxcButtons = savedSwitch(Self.cfmoto450CLCHandlebarControlKey, defaultValue: false) { _ in }
+                pxcButtons.isEnabled = !running
+                sections.append(SettingsSection(
+                    CWL("春风 450CL-C 仪表按键（实验）"),
+                    footer: CWL("默认关闭（仅记录诊断日志）。请先停车实测并确认日志收到 0x10350 上/下/确认键后再开启；开启后仅映射上、下、确认与长按 Siri，原厂返回键（0x2012）永久不拦截。修改后下次启动 CarPlay 生效。"),
+                    [.control(CWL("启用仪表按键透传"), icon: ("dpad.fill", .systemOrange), pxcButtons)]
+                ))
+            }
             let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in self?.refreshHandlebarBluetooth() }
             let restore = savedSwitch(handlebarPreference("restoreVolume"), defaultValue: true) { [weak self] _ in
                 self?.refreshHandlebarBluetooth()
@@ -4079,11 +4226,11 @@ extension ReceiverViewController {
             let slider = MPVolumeView()
             slider.showsRouteButton = false
             slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), [
+            sections.append(SettingsSection(headUnitOutput.selectedTitle, footer: CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), [
                 .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume),
                 .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
                 .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)
-            ])]
+            ]))
             if handlebarMapping == .custom {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let actions = customHandlebarActions()
